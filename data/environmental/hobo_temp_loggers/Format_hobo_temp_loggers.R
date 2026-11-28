@@ -268,3 +268,17 @@ ggplot(logger_mean_se_all, aes(x = measurement_date, y = mean_temperature_c)) +
   ) +
   theme_bw() +
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+################################################################################
+# Export trimmed logger data
+################################################################################
+
+dir.create(outputdir, showWarnings = FALSE, recursive = TRUE)
+
+csv_out <- file.path(outputdir, "monterey_hobo_logger_temperature_trimmed.csv")
+rds_out <- file.path(outputdir, "monterey_hobo_logger_temperature_trimmed.rds")
+
+write_csv(logger_data_trimmed, csv_out)
+saveRDS(logger_data_trimmed, rds_out)
+
+
