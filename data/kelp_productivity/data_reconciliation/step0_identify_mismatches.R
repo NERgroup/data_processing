@@ -39,7 +39,8 @@ frond_raw <- read_sheet(
   skip = 4,
   col_types = "c"
 ) %>%
-  clean_names()
+  clean_names() %>%
+  rename(number_white = number_wht)
 
 ################################################################################
 # read second entries
@@ -140,8 +141,9 @@ urch_keys <- c(
   "record_type", "behavior", "size"
 )
 
+# Observer and buddy are retained in source rows but intentionally not compared.
 urch_fields <- c(
-  "site_type", "observer", "buddy", "depth", "depth_units",
+  "site_type", "depth", "depth_units",
   "meter_sizing_stopped", "count"
 )
 
@@ -201,7 +203,7 @@ kelp_columns <- c(
 kelp_keys <- c("site", "zone", "date", "transect", "species")
 
 kelp_fields <- c(
-  "site_type", "observer", "buddy", "depth", "depth_units",
+  "site_type", "depth", "depth_units",
   "stipe_counts_macrocystis_only", "count", "subsample_meter"
 )
 
@@ -221,15 +223,17 @@ kelp_qc_build1 <- prepare_entry(kelp_qc, kelp_columns, 1) %>%
 frond_columns <- c(
   "site", "site_type", "zone", "date", "observer", "buddy",
   "depth_units", "plant_id", "depth", "time",
-  "number_grn", "number_white", "number_ylw",
+  "total_frond", "number_grn", "number_white", "number_ylw",
+  "number_blk", "number_blue",
   "frond", "frond_length", "damaged_stipe", "notes"
 )
 
 frond_keys <- c("site", "zone", "date", "plant_id", "frond")
 
 frond_fields <- c(
-  "site_type", "observer", "buddy", "depth_units", "depth",
-  "time", "number_grn", "number_white", "number_ylw",
+  "site_type", "depth_units", "depth",
+  "time", "total_frond", "number_grn", "number_white", "number_ylw",
+  "number_blk", "number_blue",
   "frond_length", "damaged_stipe", "notes"
 )
 
@@ -432,7 +436,14 @@ compare_entries <- function(raw, qc, keys, fields,
       status, sheet_row_raw, sheet_row_qc,
       all_of(keys), ends_with("_diff"), resolved
     ) %>%
-    arrange(across(all_of(keys)))
+    arrange(
+      case_when(
+        str_starts(status, "Value discrepancy") ~ 1L,
+        status == "Only in first entry" ~ 2L,
+        status == "Only in second entry" ~ 3L
+      ),
+      across(all_of(keys))
+    )
   
   review <- review %>%
     dplyr::select(
@@ -583,12 +594,12 @@ output_file <- file.path(
   )
 )
 
-openxlsx::saveWorkbook(wb, output_file, overwrite = FALSE)
+openxlsx::saveWorkbook(wb, output_file, overwrite = TRUE)
 
 uploaded_report <- googledrive::drive_upload(
   media = output_file,
   path = googledrive::as_id(output_folder),
-  overwrite = FALSE
+  overwrite = TRUE
 )
 
 uploaded_report
