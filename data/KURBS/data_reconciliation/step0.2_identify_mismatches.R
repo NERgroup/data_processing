@@ -1,5 +1,8 @@
 # KURBS double-entry reconciliation
 
+
+rm(list=ls())
+
 suppressPackageStartupMessages({
   library(tidyverse)
   library(janitor)
@@ -14,7 +17,12 @@ reconciliation_folder_id <- "1x3fpMPRhnRoM6u8dY1jGUpaX8kKZhDUC"
 
 reference_tabs <- c("READ ME", "VLookup_DONOTEDIT")
 ignored_columns <- c(
-  "name_of_data_enterer", "observer", "buddy", "observer_buddy"
+  "name_of_data_enterer", "observer", "buddy", "observer_buddy",
+  "institution"
+)
+mba_data_enterers <- c(
+  "Emma Skoglund", "Emma Skolgund", "Isaac Torres",
+  "Parker Getz", "Sofia Rivas", "CEA"
 )
 
 non_data_columns <- function(dat) {
@@ -28,7 +36,8 @@ keys_by_tab <- list(
   swath_stars = c("site", "zone", "date", "transect", "species", "size"),
   swath_drift = c("site", "zone", "date", "transect"),
   quadrat_entry = c("site", "zone", "survey_date", "transect", "quadrat"),
-  urchin_recruits = c("site", "zone", "date", "transect", "quadrat", "size_bin")
+  urchin_recruits = c("site", "zone", "date", "transect", "quadrat", "size_bin"),
+  line_surveys = c("site", "zone", "level", "date")
 )
 
 first_tabs <- googlesheets4::sheet_names(first_entry_id)
@@ -45,6 +54,10 @@ read_entry_tab <- function(spreadsheet_id, tab) {
   ) |>
     janitor::clean_names()
 
+  if (!"name_of_data_enterer" %in% names(dat)) {
+    dat$name_of_data_enterer <- NA_character_
+  }
+
   source_columns <- names(dat)
 
   dat |>
@@ -53,6 +66,13 @@ read_entry_tab <- function(spreadsheet_id, tab) {
       across(
         all_of(source_columns),
         ~ na_if(str_trim(as.character(.x)), "")
+      )
+    ) |>
+    mutate(
+      institution = if_else(
+        name_of_data_enterer %in% mba_data_enterers,
+        "MBA",
+        "UCSC"
       )
     ) |>
     filter(if_any(all_of(source_columns), ~ !is.na(.x)))
@@ -96,7 +116,7 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
     filter(!key_problem) |>
     select(-key_problem)
 
-  exact_pairs <- 0L
+  exact_pairs_by_institution <- c(MBA = 0L, UCSC = 0L)
 
   if (!repeated_records) {
     duplicate_keys <- bind_rows(
@@ -143,7 +163,20 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
       relationship = "one-to-one"
     )
 
-    exact_pairs <- nrow(exact_matches)
+    exact_matches <- exact_matches |>
+      mutate(
+        institution = if_else(
+          coalesce(institution_raw == "MBA", FALSE) |
+            coalesce(institution_qc == "MBA", FALSE),
+          "MBA",
+          "UCSC"
+        )
+      )
+    exact_pairs_by_institution <- exact_pairs_by_institution +
+      c(
+        MBA = sum(exact_matches$institution == "MBA"),
+        UCSC = sum(exact_matches$institution == "UCSC")
+      )
     a <- a |> filter(!sheet_row %in% exact_matches$sheet_row_raw)
     b <- b |> filter(!sheet_row %in% exact_matches$sheet_row_qc)
 
@@ -185,6 +218,12 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
         is.na(sheet_row_raw) ~ "Only in second entry",
         is.na(sheet_row_qc) ~ "Only in first entry",
         TRUE ~ "Matched observation"
+      ),
+      institution = if_else(
+        coalesce(institution_raw == "MBA", FALSE) |
+          coalesce(institution_qc == "MBA", FALSE),
+        "MBA",
+        "UCSC"
       )
     )
 
@@ -205,12 +244,18 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
     )
   }
 
-  exact_pairs <- exact_pairs + joined |>
-    filter(
-      status == "Matched observation",
-      if_all(ends_with("_diff"), is.na)
-    ) |>
-    nrow()
+  for (institution_name in names(exact_pairs_by_institution)) {
+    exact_pairs_by_institution[[institution_name]] <-
+      exact_pairs_by_institution[[institution_name]] +
+      joined |>
+        filter(
+          institution == institution_name,
+          status == "Matched observation",
+          if_all(ends_with("_diff"), is.na)
+        ) |>
+        nrow()
+  }
+  exact_pairs <- sum(exact_pairs_by_institution)
 
   report <- joined |>
     filter(
@@ -227,10 +272,16 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
         },
         status
       ),
+      institution = if_else(
+        coalesce(institution_raw == "MBA", FALSE) |
+          coalesce(institution_qc == "MBA", FALSE),
+        "MBA",
+        "UCSC"
+      ),
       resolved = ""
     ) |>
     select(
-      status, sheet_row_raw, sheet_row_qc,
+      institution, status, sheet_row_raw, sheet_row_qc,
       all_of(keys), ends_with("_diff"), resolved
     ) |>
     arrange(
@@ -244,7 +295,7 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
     )
 
   review <- review |>
-    select(issue, entry, sheet_row, all_of(keys), all_of(fields)) |>
+    select(institution, issue, entry, sheet_row, all_of(keys), all_of(fields)) |>
     arrange(across(all_of(keys)), entry, sheet_row) |>
     mutate(resolved = "")
 
@@ -253,16 +304,26 @@ compare_entries <- function(raw, qc, keys, repeated_records = FALSE) {
     nrow(qc) == exact_pairs + sum(!is.na(report$sheet_row_qc)) + sum(review$entry == "second")
   )
 
-  summary <- tibble(
-    first_entry_rows = nrow(raw),
-    second_entry_rows = nrow(qc),
-    exact_matching_pairs = exact_pairs,
-    discrepancy_pairs = sum(str_starts(report$status, "Value discrepancy")),
-    first_entry_unmatched = sum(report$status == "Only in first entry"),
-    second_entry_unmatched = sum(report$status == "Only in second entry"),
-    first_entry_review = sum(review$entry == "first"),
-    second_entry_review = sum(review$entry == "second")
-  )
+  summary <- bind_rows(lapply(names(exact_pairs_by_institution), function(inst) {
+    tibble(
+      institution = inst,
+      first_entry_rows = sum(raw$institution == inst),
+      second_entry_rows = sum(qc$institution == inst),
+      exact_matching_pairs = exact_pairs_by_institution[[inst]],
+      discrepancy_pairs = sum(
+        report$institution == inst &
+          str_starts(report$status, "Value discrepancy")
+      ),
+      first_entry_unmatched = sum(
+        report$institution == inst & report$status == "Only in first entry"
+      ),
+      second_entry_unmatched = sum(
+        report$institution == inst & report$status == "Only in second entry"
+      ),
+      first_entry_review = sum(review$institution == inst & review$entry == "first"),
+      second_entry_review = sum(review$institution == inst & review$entry == "second")
+    )
+  }))
 
   list(report = report, review = review, summary = summary)
 }
@@ -277,14 +338,18 @@ one_sided_result <- function(dat, entry) {
         sheet_row_raw = sheet_row,
         resolved = ""
       ) |>
-      select(status, sheet_row_raw, all_of(data_columns), resolved) |>
+      select(institution, status, sheet_row_raw, all_of(data_columns), resolved) |>
       arrange(sheet_row_raw)
-    summary <- tibble(
-      first_entry_rows = nrow(dat), second_entry_rows = 0L,
-      exact_matching_pairs = 0L, discrepancy_pairs = 0L,
-      first_entry_unmatched = nrow(dat), second_entry_unmatched = 0L,
-      first_entry_review = 0L, second_entry_review = 0L
-    )
+    summary <- bind_rows(lapply(c("MBA", "UCSC"), function(inst) {
+      rows <- sum(dat$institution == inst)
+      tibble(
+        institution = inst,
+        first_entry_rows = rows, second_entry_rows = 0L,
+        exact_matching_pairs = 0L, discrepancy_pairs = 0L,
+        first_entry_unmatched = rows, second_entry_unmatched = 0L,
+        first_entry_review = 0L, second_entry_review = 0L
+      )
+    }))
   } else {
     report <- dat |>
       mutate(
@@ -292,14 +357,18 @@ one_sided_result <- function(dat, entry) {
         sheet_row_qc = sheet_row,
         resolved = ""
       ) |>
-      select(status, sheet_row_qc, all_of(data_columns), resolved) |>
+      select(institution, status, sheet_row_qc, all_of(data_columns), resolved) |>
       arrange(sheet_row_qc)
-    summary <- tibble(
-      first_entry_rows = 0L, second_entry_rows = nrow(dat),
-      exact_matching_pairs = 0L, discrepancy_pairs = 0L,
-      first_entry_unmatched = 0L, second_entry_unmatched = nrow(dat),
-      first_entry_review = 0L, second_entry_review = 0L
-    )
+    summary <- bind_rows(lapply(c("MBA", "UCSC"), function(inst) {
+      rows <- sum(dat$institution == inst)
+      tibble(
+        institution = inst,
+        first_entry_rows = 0L, second_entry_rows = rows,
+        exact_matching_pairs = 0L, discrepancy_pairs = 0L,
+        first_entry_unmatched = 0L, second_entry_unmatched = rows,
+        first_entry_review = 0L, second_entry_review = 0L
+      )
+    }))
   }
 
   list(report = report, review = tibble(), summary = summary)
@@ -332,18 +401,19 @@ results <- stats::setNames(
 )
 
 reconciliation_summary <- bind_rows(lapply(names(results), function(tab) {
-  mutate(results[[tab]]$summary, tab = tab, .before = 1)
+  mutate(results[[tab]]$summary, tab = tab, .before = 2)
 }))
 
 key_review <- bind_rows(lapply(names(results), function(tab) {
   review <- results[[tab]]$review
   if (nrow(review) == 0) return(NULL)
-  mutate(review, tab = tab, .before = 1)
+  mutate(review, tab = tab, .before = 2)
 }))
 
 if (is.null(key_review) || ncol(key_review) == 0) {
   key_review <- tibble(
-    tab = character(), issue = character(), entry = character(),
+    institution = character(), tab = character(),
+    issue = character(), entry = character(),
     sheet_row = integer(), resolved = character()
   )
 }
@@ -367,7 +437,6 @@ output_tables <- c(
   list(key_review = key_review, tab_review = tab_presence_review)
 )
 
-wb <- openxlsx::createWorkbook()
 header_style <- openxlsx::createStyle(
   fgFill = "#24495E",
   fontColour = "#FFFFFF",
@@ -375,29 +444,48 @@ header_style <- openxlsx::createStyle(
   wrapText = TRUE
 )
 
-for (tab in names(output_tables)) {
-  dat <- output_tables[[tab]]
-  openxlsx::addWorksheet(wb, tab)
-  openxlsx::writeData(
-    wb, tab, dat,
-    headerStyle = header_style,
-    withFilter = nrow(dat) > 0
-  )
-  openxlsx::freezePane(wb, tab, firstRow = TRUE)
-  openxlsx::setColWidths(
-    wb, tab,
-    cols = seq_len(ncol(dat)),
-    widths = 22
-  )
+institution_tables <- function(institution_name) {
+  lapply(output_tables, function(dat) {
+    if ("institution" %in% names(dat)) {
+      dat <- dat |> filter(institution == institution_name)
+    } else {
+      dat <- dat |>
+        mutate(institution = rep(institution_name, nrow(dat)), .before = 1)
+    }
 
-  wide_columns <- which(names(dat) %in% c("status", "issue"))
-  if (length(wide_columns) > 0) {
-    openxlsx::setColWidths(wb, tab, cols = wide_columns, widths = 45)
-  }
-  openxlsx::setRowHeights(wb, tab, rows = 1, heights = 42)
+    dat |> rename(Institution = institution)
+  })
 }
 
-upload_reconciliation <- function(workbook, folder_id) {
+build_workbook <- function(tables) {
+  workbook <- openxlsx::createWorkbook()
+
+  for (tab in names(tables)) {
+    dat <- tables[[tab]]
+    openxlsx::addWorksheet(workbook, tab)
+    openxlsx::writeData(
+      workbook, tab, dat,
+      headerStyle = header_style,
+      withFilter = nrow(dat) > 0
+    )
+    openxlsx::freezePane(workbook, tab, firstRow = TRUE)
+    openxlsx::setColWidths(
+      workbook, tab,
+      cols = seq_len(ncol(dat)),
+      widths = 22
+    )
+
+    wide_columns <- which(names(dat) %in% c("status", "issue"))
+    if (length(wide_columns) > 0) {
+      openxlsx::setColWidths(workbook, tab, cols = wide_columns, widths = 45)
+    }
+    openxlsx::setRowHeights(workbook, tab, rows = 1, heights = 42)
+  }
+
+  workbook
+}
+
+upload_reconciliation <- function(workbook, folder_id, institution_name) {
   local_file <- tempfile(fileext = ".xlsx")
   on.exit(unlink(local_file), add = TRUE)
 
@@ -405,6 +493,8 @@ upload_reconciliation <- function(workbook, folder_id) {
 
   report_name <- paste0(
     "KURBS_reconciliation_",
+    institution_name,
+    "_",
     format(Sys.time(), "%Y%m%d_%H%M%S"),
     ".xlsx"
   )
@@ -417,5 +507,15 @@ upload_reconciliation <- function(workbook, folder_id) {
   )
 }
 
-uploaded_report <- upload_reconciliation(wb, reconciliation_folder_id)
-uploaded_report
+uploaded_reports <- stats::setNames(
+  lapply(c("MBA", "UCSC"), function(institution_name) {
+    workbook <- build_workbook(institution_tables(institution_name))
+    upload_reconciliation(
+      workbook,
+      reconciliation_folder_id,
+      institution_name
+    )
+  }),
+  c("MBA", "UCSC")
+)
+uploaded_reports
